@@ -48,29 +48,82 @@ interface PropsShape {
   restName: string | null;
   /** Keys destructured by name: `a` above. */
   destructured: Set<string>;
+  /**
+   * Every name that holds the consumer's leftover props: the parameter's own
+   * object or rest name, and any name destructured or copied from one of those
+   * in the body (`const { a, ...filtered } = props`). Spreading any of them
+   * passes unknown props on, and `name.className` reads the consumer's class.
+   */
+  spreadable: Set<string>;
 }
 
 function propsShape(fn: t.Function): PropsShape {
-  const shape: PropsShape = { objectName: null, restName: null, destructured: new Set() };
+  const shape: PropsShape = {
+    objectName: null,
+    restName: null,
+    destructured: new Set(),
+    spreadable: new Set(),
+  };
   const first = fn.params[0];
   if (first === undefined) return shape;
   const target = first.type === 'AssignmentPattern' ? first.left : first;
   if (target.type === 'Identifier') {
     shape.objectName = target.name;
+    shape.spreadable.add(target.name);
   } else if (target.type === 'ObjectPattern') {
-    for (const prop of target.properties) {
-      if (prop.type === 'RestElement' && prop.argument.type === 'Identifier') {
-        shape.restName = prop.argument.name;
-      } else if (prop.type === 'ObjectProperty' && prop.key.type === 'Identifier') {
-        shape.destructured.add(prop.key.name);
-      }
-    }
+    addPattern(target, shape);
   }
+  followAliases(fn, shape);
   return shape;
 }
 
+/** Record the keys and the rest name of a pattern that destructures props. */
+function addPattern(pattern: t.ObjectPattern, shape: PropsShape): void {
+  for (const prop of pattern.properties) {
+    if (prop.type === 'RestElement' && prop.argument.type === 'Identifier') {
+      shape.restName ??= prop.argument.name;
+      shape.spreadable.add(prop.argument.name);
+    } else if (prop.type === 'ObjectProperty' && prop.key.type === 'Identifier') {
+      shape.destructured.add(prop.key.name);
+    }
+  }
+}
+
+/**
+ * Props are often taken apart in two steps: the parameter keeps a rest, and
+ * the body destructures more out of it before spreading what is left —
+ * `({ size, ...props }) => { const { loading, ...filtered } = props; ... }`.
+ * Reading only the parameter reports that as "never spread", which is wrong.
+ *
+ * Follows `const { ..., ...b } = a` and `const b = a` where `a` already holds
+ * props, until nothing new is found. Anything else (a call, a computed
+ * object) is not followed: a name the check cannot trace stays unknown, so
+ * the check never credits a spread it cannot account for.
+ */
+function followAliases(fn: t.Function, shape: PropsShape): void {
+  const declarators: t.VariableDeclarator[] = [];
+  walkAst(fn.body, (n) => {
+    if (n.type === 'VariableDeclarator') declarators.push(n);
+  });
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const d of declarators) {
+      if (d.init?.type !== 'Identifier' || !shape.spreadable.has(d.init.name)) continue;
+      if (d.id.type === 'ObjectPattern') {
+        const before = shape.spreadable.size + shape.destructured.size;
+        addPattern(d.id, shape);
+        if (shape.spreadable.size + shape.destructured.size !== before) grew = true;
+      } else if (d.id.type === 'Identifier' && !shape.spreadable.has(d.id.name)) {
+        shape.spreadable.add(d.id.name);
+        grew = true;
+      }
+    }
+  }
+}
+
 /** Does this expression mention `className`, directly or as `props.className`? */
-function mentionsClassName(expr: t.Node, objectName: string | null): boolean {
+function mentionsClassName(expr: t.Node, holders: Set<string>): boolean {
   let found = false;
   walkAst(expr, (n) => {
     if (n.type === 'Identifier' && n.name === 'className') found = true;
@@ -79,7 +132,7 @@ function mentionsClassName(expr: t.Node, objectName: string | null): boolean {
       n.property.type === 'Identifier' &&
       n.property.name === 'className' &&
       n.object.type === 'Identifier' &&
-      n.object.name === objectName
+      holders.has(n.object.name)
     ) {
       found = true;
     }
@@ -93,7 +146,7 @@ function receivesProps(el: t.JSXOpeningElement, shape: PropsShape): boolean {
     (a) =>
       a.type === 'JSXSpreadAttribute' &&
       a.argument.type === 'Identifier' &&
-      (a.argument.name === shape.restName || a.argument.name === shape.objectName),
+      shape.spreadable.has(a.argument.name),
   );
 }
 
@@ -194,13 +247,13 @@ export function checkExtensible(facts: CodeFacts): CheckResult {
   // 3. className is merged, not dropped or replaced.
   const clobbered = targets.filter((el) => {
     const cls = attribute(el, 'className');
-    return cls !== null && (cls.value == null || !mentionsClassName(cls.value, shape.objectName));
+    return cls !== null && (cls.value == null || !mentionsClassName(cls.value, shape.spreadable));
   });
   const destructuredButUnused =
     shape.destructured.has('className') &&
     !rendered.some((el) => {
       const cls = attribute(el, 'className');
-      return cls !== null && cls.value != null && mentionsClassName(cls.value, shape.objectName);
+      return cls !== null && cls.value != null && mentionsClassName(cls.value, shape.spreadable);
     });
   if (clobbered.length > 0) {
     failures.push(

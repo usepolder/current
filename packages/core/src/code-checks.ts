@@ -4,6 +4,7 @@ import { CODE_CONNECT_CONFIG, type CodeConnectMapping } from './code-connect';
 import type { Ast } from './parse';
 import type { Answer } from './metrics';
 import type { RelatedFiles } from './related-files';
+import { statesNamed } from './figma-checks';
 import {
   attributeName,
   elementName,
@@ -511,6 +512,34 @@ export function collectCodePropNames(ast: Ast, componentName?: string, extra: re
   return [...names];
 }
 
+/** Words a Figma variant uses for the resting look, next to its state options. */
+const RESTING_OPTIONS = new Set(['default', 'rest', 'resting', 'enabled', 'normal', 'idle', 'base', 'none']);
+/** States code expresses through CSS (:hover, :active, :focus-visible), not through a prop. */
+const POINTER_STATES = new Set(['hover', 'pressed', 'focus']);
+
+/**
+ * A Figma variant that only switches between a resting look and pointer
+ * states — `State = Default | Hover | Active`. Designers need it to draw
+ * those looks; code gets them from CSS pseudo-classes and has no prop for
+ * them, so counting it as a prop with no code counterpart reports a
+ * difference that is not one. Disabled, loading, selected and error are not
+ * included: code does take those as props.
+ */
+function isPointerStateVariant(definition: unknown): boolean {
+  if (typeof definition !== 'object' || definition === null) return false;
+  const d = definition as { type?: unknown; variantOptions?: unknown };
+  if (d.type !== 'VARIANT' || !Array.isArray(d.variantOptions) || d.variantOptions.length === 0) return false;
+  let sawState = false;
+  for (const option of d.variantOptions) {
+    if (typeof option !== 'string') return false;
+    if (RESTING_OPTIONS.has(option.trim().toLowerCase())) continue;
+    const states = statesNamed(option);
+    if (states.length === 0 || !states.every((st) => POINTER_STATES.has(st))) return false;
+    sawState = true;
+  }
+  return sawState;
+}
+
 /**
  * CO9 — do Figma's variant/component properties have counterparts in code?
  * N/A without a Figma side: the metric is about parity, and one side alone
@@ -526,20 +555,30 @@ export function checkFigmaPropParity(facts: CodeFacts): CheckResult {
   const codeProps = new Set(
     collectCodePropNames(facts.ast, facts.componentName, relatedScriptAsts(facts.related)).map(normalisePropName),
   );
-  const missing = facts.figmaPropertyNames.filter(
-    (p) => !codeProps.has(normalisePropName(p)),
+  const defs = facts.figmaPropertyDefinitions ?? {};
+  const stateOnly = facts.figmaPropertyNames.filter(
+    (p) => !codeProps.has(normalisePropName(p)) && isPointerStateVariant(defs[p]),
   );
+  const compared = facts.figmaPropertyNames.filter((p) => !stateOnly.includes(p));
+  const note =
+    stateOnly.length === 0
+      ? ''
+      : ` (not compared: ${stateOnly.map((p) => p.split('#')[0]).join(', ')}, a pointer-state variant that code expresses in CSS)`;
+  if (compared.length === 0) {
+    return { answer: 'N/A', evidence: `Figma declares only pointer-state variants${note}` };
+  }
+  const missing = compared.filter((p) => !codeProps.has(normalisePropName(p)));
   if (missing.length === 0) {
     return {
       answer: 'Yes',
-      evidence: `all ${facts.figmaPropertyNames.length} Figma propert(ies) have a code counterpart`,
+      evidence: `all ${compared.length} Figma propert(ies) have a code counterpart${note}`,
     };
   }
   return {
     answer: 'No',
     evidence: `Figma propert(ies) with no code counterpart: ${missing
       .map((p) => p.split('#')[0])
-      .join(', ')}`,
+      .join(', ')}${note}`,
   };
 }
 

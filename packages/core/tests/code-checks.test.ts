@@ -217,6 +217,45 @@ export const Button = ({ size }: ButtonProps) => <button />;
   });
 });
 
+describe('code.figma-prop-parity: pointer-state variants', () => {
+  const check = CODE_CHECKS['code.figma-prop-parity'];
+  const src = `
+interface ButtonProps { size?: string; disabled?: boolean; }
+export const Button = ({ size, disabled }: ButtonProps) => <button />;
+`;
+  const withDefs = (defs: Record<string, unknown>) =>
+    facts(src, { figmaPropertyNames: Object.keys(defs), figmaPropertyDefinitions: defs });
+  const variant = (variantOptions: string[]) => ({ type: 'VARIANT', variantOptions, defaultValue: variantOptions[0] });
+
+  it('does not count a Default/Hover/Active variant as a missing prop, and says so', () => {
+    const r = check(withDefs({ 'Size#1:2': variant(['sm', 'md']), 'State#3:4': variant(['Default', 'Hover', 'Active']) }));
+    expect(r.answer).toBe('Yes');
+    expect(r.evidence).toContain('not compared: State');
+  });
+
+  it('still counts a state variant that includes a state code takes as a prop', () => {
+    const r = check(withDefs({ 'Size#1:2': variant(['sm', 'md']), 'State#3:4': variant(['Default', 'Hover', 'Error']) }));
+    expect(r.answer).toBe('No');
+    expect(r.evidence).toContain('State');
+  });
+
+  it('compares it normally when code has a prop of that name', () => {
+    const withState = `
+interface ButtonProps { size?: string; state?: 'default' | 'hover'; }
+export const Button = ({ size, state }: ButtonProps) => <button />;
+`;
+    const defs = { 'Size#1:2': variant(['sm']), 'State#3:4': variant(['Default', 'Hover']) };
+    const r = check(facts(withState, { figmaPropertyNames: Object.keys(defs), figmaPropertyDefinitions: defs }));
+    expect(r.answer).toBe('Yes');
+    expect(r.evidence).not.toContain('not compared');
+  });
+
+  it('answers N/A when Figma declares nothing but a pointer-state variant', () => {
+    const r = check(withDefs({ 'State#3:4': variant(['Rest', 'Hovered', 'Pressed', 'Focused']) }));
+    expect(r.answer).toBe('N/A');
+  });
+});
+
 describe('code.figma-prop-parity: what counts as a prop', () => {
   const check = CODE_CHECKS['code.figma-prop-parity'];
   const figma = ['Size#1:2', 'Loading#5:6'];

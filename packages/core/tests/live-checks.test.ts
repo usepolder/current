@@ -277,6 +277,41 @@ describe('code.breakpoints (CO6)', () => {
   });
 });
 
+describe('a preview that drew nothing (CO6, CO10)', () => {
+  const blank = () =>
+    facts({ probe: probe({ viewports: DEFAULT_BREAKPOINT_WIDTHS.map((w) => viewport(w, { rendered: false })) }) });
+
+  it('answers N/A, not Yes, when the page was empty at every width', () => {
+    for (const check of [breakpoints, expansion]) {
+      const r = check(blank());
+      expect(r.answer).toBe('N/A');
+      expect(r.evidence).toContain('drew nothing visible');
+    }
+  });
+
+  it('measures as before when the page drew something at some width', () => {
+    const some = facts({
+      probe: probe({
+        viewports: DEFAULT_BREAKPOINT_WIDTHS.map((w, i) => viewport(w, { rendered: i > 0 })),
+      }),
+    });
+    expect(breakpoints(some).answer).toBe('Yes');
+    expect(expansion(some).answer).toBe('Yes');
+  });
+
+  it('names the HTTP status when the preview answered with an error page', () => {
+    const limited = facts({
+      probe: probe({ viewports: DEFAULT_BREAKPOINT_WIDTHS.map((w) => viewport(w, { rendered: false, status: 429 })) }),
+    });
+    expect(breakpoints(limited).answer).toBe('N/A');
+    expect(breakpoints(limited).evidence).toContain('HTTP 429');
+  });
+
+  it('measures as before on probes made before the field existed', () => {
+    expect(breakpoints(facts()).answer).toBe('Yes');
+  });
+});
+
 describe('requestedWidths', () => {
   it('falls back to the default scale', () => {
     expect(requestedWidths()).toEqual([...DEFAULT_BREAKPOINT_WIDTHS]);

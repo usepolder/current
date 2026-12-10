@@ -3,6 +3,7 @@ import {
   chooseComponents,
   collectTypeDeclarations,
   normalisePropName,
+  relatedScriptAsts,
   type CheckResult,
   type CodeCheck,
   type CodeFacts,
@@ -190,8 +191,12 @@ function defaultPropsFor(ast: Ast, componentName: string): Map<string, Literal> 
  * first parameter's annotation, the wrapper's type arguments, and the
  * conventional `<Name>Props`.
  */
-export function collectCodePropShapes(ast: Ast, componentName: string): Map<string, CodePropShape> {
-  const decls = collectTypeDeclarations(ast);
+export function collectCodePropShapes(
+  ast: Ast,
+  componentName: string,
+  extra: readonly Ast[] = [],
+): Map<string, CodePropShape> {
+  const decls = collectTypeDeclarations(ast, extra);
   const shapes = new Map<string, CodePropShape>();
   for (const c of chooseComponents(ast, componentName)) {
     const members = new Map<string, t.TSPropertySignature>();
@@ -273,7 +278,7 @@ function display(key: string): string {
 function paired(facts: CodeFacts): { figma: FigmaProp; code: CodePropShape }[] | null {
   const defs = facts.figmaPropertyDefinitions;
   if (defs === null || defs === undefined) return null;
-  const shapes = collectCodePropShapes(facts.ast, facts.componentName);
+  const shapes = collectCodePropShapes(facts.ast, facts.componentName, relatedScriptAsts(facts.related));
   const byNorm = new Map<string, CodePropShape>();
   for (const s of shapes.values()) byNorm.set(normalisePropName(s.name), s);
   const out: { figma: FigmaProp; code: CodePropShape }[] = [];

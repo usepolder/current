@@ -248,9 +248,37 @@ export function normalisePropName(raw: string): string {
 
 type TypeMembers = t.TSTypeElement[];
 
-/** Top-level `interface XProps` / `type XProps = {...}` declarations, by name. */
-export function collectTypeDeclarations(ast: Ast): Map<string, t.TSInterfaceDeclaration | t.TSTypeAliasDeclaration> {
+/**
+ * The parsed scripts among a component's related files: the sibling files it
+ * imports from its own directory, such as `./interface` or `./types`, where a
+ * props type often lives instead of the entry file.
+ */
+export function relatedScriptAsts(related: RelatedFiles | null | undefined): Ast[] {
+  if (related === null || related === undefined) return [];
+  return related.files.flatMap((f) => (f.kind === 'script' && f.ast !== null ? [f.ast] : []));
+}
+
+/**
+ * Top-level `interface XProps` / `type XProps = {...}` declarations, by name.
+ *
+ * `extra` are the component's related scripts. Their declarations are read
+ * first, so a name declared in the entry file wins over the same name in a
+ * sibling.
+ */
+export function collectTypeDeclarations(
+  ast: Ast,
+  extra: readonly Ast[] = [],
+): Map<string, t.TSInterfaceDeclaration | t.TSTypeAliasDeclaration> {
   const out = new Map<string, t.TSInterfaceDeclaration | t.TSTypeAliasDeclaration>();
+  for (const other of extra) addTypeDeclarations(other, out);
+  addTypeDeclarations(ast, out);
+  return out;
+}
+
+function addTypeDeclarations(
+  ast: Ast,
+  out: Map<string, t.TSInterfaceDeclaration | t.TSTypeAliasDeclaration>,
+): void {
   for (const stmt of ast.program.body) {
     const decl =
       (stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration') &&
@@ -261,7 +289,6 @@ export function collectTypeDeclarations(ast: Ast): Map<string, t.TSInterfaceDecl
       out.set(decl.id.name, decl);
     }
   }
-  return out;
 }
 
 /** Add the property names a type contributes, following local references and `extends`. */
@@ -449,9 +476,9 @@ export function chooseComponents(ast: Ast, componentName?: string): ComponentCan
   return named.length > 0 ? named : all.filter((c) => c.exported);
 }
 
-export function collectCodePropNames(ast: Ast, componentName?: string): string[] {
+export function collectCodePropNames(ast: Ast, componentName?: string, extra: readonly Ast[] = []): string[] {
   const names = new Set<string>();
-  const decls = collectTypeDeclarations(ast);
+  const decls = collectTypeDeclarations(ast, extra);
   const seen = new Set<string>();
 
   const chosen = chooseComponents(ast, componentName);
@@ -496,7 +523,9 @@ export function checkFigmaPropParity(facts: CodeFacts): CheckResult {
   if (facts.figmaPropertyNames.length === 0) {
     return { answer: 'N/A', evidence: 'Figma component declares no properties or variants' };
   }
-  const codeProps = new Set(collectCodePropNames(facts.ast, facts.componentName).map(normalisePropName));
+  const codeProps = new Set(
+    collectCodePropNames(facts.ast, facts.componentName, relatedScriptAsts(facts.related)).map(normalisePropName),
+  );
   const missing = facts.figmaPropertyNames.filter(
     (p) => !codeProps.has(normalisePropName(p)),
   );

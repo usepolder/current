@@ -494,7 +494,7 @@ export async function run(argv: readonly string[], io: RunIo): Promise<number> {
     if (args.recordHistory) {
       appendHistory(
         dir,
-        entryFromReport(report, metricKeys(config.metrics)),
+        entryFromReport(report, metricKeys(config.metrics), undefined, io.version),
       );
       logger.trace('history: appended one entry to .current/history.jsonl');
     }

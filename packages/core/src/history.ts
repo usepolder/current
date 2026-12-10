@@ -15,6 +15,14 @@ export interface HistoryEntry {
   /** Metric-set fingerprint. A change here breaks trend comparability. */
   metricsHash: string;
   commit?: string;
+  /** The Current version that scored this run, e.g. "0.5.0". A new version can move scores with no change to the code. */
+  tool?: string;
+  /**
+   * Each component's code, design and documentation score, in that order,
+   * so a trend can be drawn per component and a fix traced to the component
+   * it moved. Absent from entries written before this field existed.
+   */
+  scores?: Record<string, [number | null, number | null, number | null]>;
 }
 
 /**
@@ -35,7 +43,12 @@ export function entryFromReport(
   report: CurrentReport,
   metricIds: readonly string[],
   commit?: string,
+  tool?: string,
 ): HistoryEntry {
+  const scores: NonNullable<HistoryEntry['scores']> = {};
+  for (const c of report.components) {
+    scores[c.name] = [c.scores.code.score, c.scores.design.score, c.scores.documentation.score];
+  }
   return {
     ts: report.generatedAt,
     overall: report.totals.overall,
@@ -45,6 +58,8 @@ export function entryFromReport(
     components: report.components.length,
     metricsHash: metricsHash(metricIds),
     ...(commit === undefined ? {} : { commit }),
+    ...(tool === undefined ? {} : { tool }),
+    scores,
   };
 }
 

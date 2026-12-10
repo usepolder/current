@@ -646,3 +646,23 @@ metrics:
     ).toThrow(ConfigValidationError);
   });
 });
+
+describe('declared sides and the unmapped policy', () => {
+  const cfg = (body: string) =>
+    parseConfig(`current:\n  components:\n    Stack:\n      code: "src/Stack.tsx"\n${body}`);
+
+  it('reads figma: false and docs: false as "none by nature"', () => {
+    const c = cfg('      figma: false\n      docs: false\n').components[0];
+    expect(c).toMatchObject({ figma: null, docs: null, noFigma: true, noDocs: true });
+  });
+
+  it('refuses figma: true, which says nothing', () => {
+    expect(() => cfg('      figma: true\n')).toThrow(/false when the component has none/);
+  });
+
+  it('defaults unmapped to na, and accepts only na or no', () => {
+    expect(cfg('').unmapped).toBe('na');
+    expect(parseConfig('current:\n  unmapped: no\n  components:\n    A: { code: "a.tsx" }\n').unmapped).toBe('no');
+    expect(() => parseConfig('current:\n  unmapped: missing\n  components:\n    A: { code: "a.tsx" }\n')).toThrow(/unmapped/);
+  });
+});

@@ -258,6 +258,8 @@ function presenceBadge(side: string, state: string, badgeUnmapped: Set<string>):
   if (state === 'present') return '';
   // Nothing needed this side, so nothing went wrong with it.
   if (state === 'not-checked') return '';
+  // Declared in the config as not existing by nature: not a gap.
+  if (state === 'none') return '';
   if (state === 'unmapped' && !badgeUnmapped.has(side)) return '';
   return `<span class="badge badge-${escapeHtml(state)}">${escapeHtml(side)} ${escapeHtml(
     state,

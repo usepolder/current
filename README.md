@@ -379,6 +379,28 @@ current:
     manual: ["DO5"]           # force an automated metric to manual entry
 ```
 
+### Sides that do not exist, and sides that are missing
+
+Not every component has every side. A provider or a layout helper has no Figma component. A part drawn inside its parent has no docs page of its own. Say so on the component, and that side is left out with the reason. It is never reported as a gap:
+
+```yaml
+current:
+  components:
+    Stack:
+      code: "src/Stack/Stack.tsx"
+      figma: false     # no Figma component by nature
+      docs: false      # no docs page by nature
+```
+
+By default, a side that is simply not mapped is left out too, and the component is "not plotted". Set `unmapped: no` and an unmapped Figma or docs side counts as **missing**: every norm on that side answers No. Use it once the mapping is complete, so that a component nobody drew or documented shows up as a gap instead of disappearing from the average:
+
+```yaml
+current:
+  unmapped: no
+```
+
+A missing side is only charged to its own axis. A component with no Figma node gets No on its design norms, and its code norms that compare against Figma stay N/A, so the same gap is not counted twice.
+
 ## Your own norms
 
 The 29 metrics are a starting point, not a standard you have to adopt. Every organisation prioritises different things, so all of them can be changed, and you can add your own.

@@ -76,6 +76,8 @@ export interface ViewportProbe {
    * hidden by the renderer. Absent on probes made before this field existed.
    */
   rendered?: boolean;
+  /** The HTTP status the preview answered with, when the browser reported one. */
+  status?: number;
 }
 
 /**
@@ -472,9 +474,13 @@ export function checkKeyboardAccess(facts: LiveFacts): CheckResult {
 function drewNothing(probe: LiveProbe): CheckResult | null {
   const known = probe.viewports.filter((v) => v.rendered !== undefined);
   if (known.length === 0 || known.some((v) => v.rendered === true)) return null;
+  const failed = known.find((v) => v.status !== undefined && v.status >= 400);
   return {
     answer: 'N/A',
-    evidence: 'the preview drew nothing visible at any width (still loading, or an error page), so there was nothing to measure',
+    evidence:
+      failed !== undefined
+        ? `the preview answered HTTP ${failed.status} instead of the component, so there was nothing to measure — rerun the scan`
+        : 'the preview drew nothing visible at any width (still loading, or an error page), so there was nothing to measure',
   };
 }
 

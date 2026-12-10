@@ -299,6 +299,14 @@ describe('a preview that drew nothing (CO6, CO10)', () => {
     expect(expansion(some).answer).toBe('Yes');
   });
 
+  it('names the HTTP status when the preview answered with an error page', () => {
+    const limited = facts({
+      probe: probe({ viewports: DEFAULT_BREAKPOINT_WIDTHS.map((w) => viewport(w, { rendered: false, status: 429 })) }),
+    });
+    expect(breakpoints(limited).answer).toBe('N/A');
+    expect(breakpoints(limited).evidence).toContain('HTTP 429');
+  });
+
   it('measures as before on probes made before the field existed', () => {
     expect(breakpoints(facts()).answer).toBe('Yes');
   });

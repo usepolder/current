@@ -1406,8 +1406,12 @@ export function createPlaywrightProber(opts: ProberOptions = {}): PageProber {
       const page = await ctx.newPage();
       try {
         logger.trace(`preview: ${url} at ${width}px`);
-        await page.goto(url, { waitUntil: 'load', timeout });
-        const rendered = await waitForRender(page);
+        const response = await page.goto(url, { waitUntil: 'load', timeout });
+        const statusFn = (response as { status?: () => number } | null)?.status;
+        const status = typeof statusFn === 'function' ? statusFn.call(response) : undefined;
+        // An error page (a 404, a host's rate limit) draws plenty, none of
+        // it the component: it must not be measured as if it were.
+        const rendered = status !== undefined && status >= 400 ? false : await waitForRender(page);
         if (!rendered) logger.trace(`preview: ${url} drew nothing visible at ${width}px`);
         // Web fonts land after load and change every box they touch, so
         // measuring before they do reports overflow that is not there (and
@@ -1417,7 +1421,7 @@ export function createPlaywrightProber(opts: ProberOptions = {}): PageProber {
           LiveProbe['viewports'][number],
           'width' | 'height'
         >;
-        viewports.push({ width, height: PROBE_VIEWPORT_HEIGHT, ...measured, rendered });
+        viewports.push({ width, height: PROBE_VIEWPORT_HEIGHT, ...measured, rendered, ...(status === undefined ? {} : { status }) });
 
         if (width === walkWidth) {
           const found = (await page.evaluate(

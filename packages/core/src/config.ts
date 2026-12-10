@@ -47,7 +47,24 @@ export interface ComponentMapping {
    * makes the probe-backed norms (CO3, CO6) report N/A rather than No.
    */
   preview: string | null;
+  /**
+   * `figma: false`: the component has no Figma counterpart by nature — a
+   * provider, a layout helper, a part drawn inside its parent's Figma
+   * component. Its design norms, and the code norms that compare against
+   * Figma, are N/A with that reason, and it is never reported as a gap.
+   */
+  noFigma: boolean;
+  /** `docs: false`: the component has no docs page of its own by nature. */
+  noDocs: boolean;
 }
+
+/**
+ * What an unmapped Figma or docs side means. `na` (the default): nothing to
+ * measure, so the axis is left out — the component is "not plotted". `no`:
+ * the side is missing, so every norm on it answers No. A side the config
+ * declares `false` is N/A either way.
+ */
+export type UnmappedPolicy = 'na' | 'no';
 
 export interface CurrentConfig {
   version: number;
@@ -59,6 +76,7 @@ export interface CurrentConfig {
   failUnder: number;
   /** Repo-relative path to a Reach JSON report supplying per-component usage. */
   usageFile: string | null;
+  unmapped: UnmappedPolicy;
 }
 
 interface RawConfig {
@@ -70,6 +88,7 @@ interface RawConfig {
   min_confidence?: unknown;
   fail_under?: unknown;
   usage?: unknown;
+  unmapped?: unknown;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -131,6 +150,18 @@ function readPreview(value: unknown, component: string): string | null {
   return url;
 }
 
+/** `figma:` / `docs:` — a string, nothing, or `false` for "has none by nature". */
+function readSide(value: unknown, component: string, field: string): { value: string | null; none: boolean } {
+  if (value === false) return { value: null, none: true };
+  if (value === true) {
+    throw new ConfigValidationError(
+      `components.${component}.${field} must be a ${field === 'figma' ? 'node id' : 'path or URL'}, ` +
+        'or false when the component has none by nature — not true',
+    );
+  }
+  return { value: readOptionalString(value, component, field), none: false };
+}
+
 function parseComponents(raw: unknown): ComponentMapping[] {
   if (raw === undefined || raw === null) return [];
   if (!isPlainObject(raw)) {
@@ -150,12 +181,16 @@ function parseComponents(raw: unknown): ComponentMapping[] {
     // already keep, lifted into a file, before any automation is wired up.
     // If it has no answers either, it simply scores null and lands in the
     // report's "not enough data" list, which says so plainly.
+    const figma = readSide(value.figma, name, 'figma');
+    const docs = readSide(value.docs, name, 'docs');
     out.push({
       name,
       code: readOptionalString(value.code, name, 'code'),
-      figma: readOptionalString(value.figma, name, 'figma'),
-      docs: readOptionalString(value.docs, name, 'docs'),
+      figma: figma.value,
+      docs: docs.value,
       preview: readPreview(value.preview, name),
+      noFigma: figma.none,
+      noDocs: docs.none,
     });
   }
   return out;
@@ -689,6 +724,18 @@ export function parseConfig(raw: string, configPath = '.polder.yml'): CurrentCon
       ? 0
       : requireNumberInRange(cfg.fail_under, 'fail_under', 0, 100);
 
+  let unmapped: UnmappedPolicy = 'na';
+  if (cfg.unmapped !== undefined && cfg.unmapped !== null) {
+    if (cfg.unmapped !== 'na' && cfg.unmapped !== 'no') {
+      throw new ConfigValidationError(
+        '`unmapped` must be "na" (default: an unmapped Figma or docs side is left out) or "no" ' +
+          '(it counts as missing: every norm on that side answers No). Declare a side that does not ' +
+          'exist by nature with `figma: false` or `docs: false` on the component.',
+      );
+    }
+    unmapped = cfg.unmapped;
+  }
+
   let usageFile: string | null = null;
   if (cfg.usage !== undefined && cfg.usage !== null) {
     if (typeof cfg.usage !== 'string' || cfg.usage.trim() === '') {
@@ -708,6 +755,7 @@ export function parseConfig(raw: string, configPath = '.polder.yml'): CurrentCon
     minConfidence,
     failUnder,
     usageFile,
+    unmapped,
   };
 }
 

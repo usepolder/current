@@ -12,7 +12,7 @@ import {
   normaliseNodeId,
   type CodeConnectIndex,
 } from './code-connect';
-import { resolveComponentPaths, type ComponentMapping, type CurrentConfig } from './config';
+import { resolveComponentPaths, type ComponentMapping, type CurrentConfig, type UnmappedPolicy } from './config';
 import {
   checkDocSection,
   checkDocumentedProps,
@@ -39,7 +39,7 @@ import { probeLivePages, type PageProber, type ProbedPage } from './live-source'
 import { DESIGN_CHECKS, figmaPropertyNames, type DesignFacts } from './figma-checks';
 import type { FigmaClient, FigmaNode } from './figma-client';
 import { silentLogger, type Logger } from './logger';
-import { CATEGORIES, type Answer, type MetricCategory } from './metrics';
+import { CATEGORIES, type Answer, type MetricCategory, type MetricDef } from './metrics';
 import { parseSource, type Ast } from './parse';
 import { collectRelatedFiles, type RelatedFiles } from './related-files';
 import {
@@ -106,6 +106,46 @@ export interface ScanOptions {
   now?: () => Date;
 }
 
+/** Code norms that compare the code against its Figma node. */
+const FIGMA_COMPARING_CHECKS = new Set([
+  'code.figma-prop-parity',
+  'code.figma-connect',
+  'code.figma-variant-values',
+  'code.figma-default-values',
+]);
+
+/**
+ * A norm whose side the config has settled before any check runs.
+ *
+ * - The side is declared `false`: N/A, because there is nothing to measure
+ *   by nature. This also covers the code norms that compare against Figma.
+ * - The side is unmapped and `unmapped: no`: No, because the side is
+ *   missing. Only the side's own category is charged — design norms for
+ *   Figma, documentation norms for docs — so a missing Figma node is not
+ *   also charged to the code axis.
+ */
+function declaredSide(
+  metric: MetricDef,
+  c: LoadedComponent,
+  policy: UnmappedPolicy,
+): { answer: Answer; evidence: string } | null {
+  const onFigma = metric.category === 'design' || (metric.check !== null && FIGMA_COMPARING_CHECKS.has(metric.check));
+  if (onFigma && c.noFigma) {
+    return { answer: 'N/A', evidence: 'has no Figma component by nature (figma: false in .polder.yml)' };
+  }
+  if (metric.category === 'documentation' && c.noDocs) {
+    return { answer: 'N/A', evidence: 'has no docs page of its own by nature (docs: false in .polder.yml)' };
+  }
+  if (policy !== 'no') return null;
+  if (metric.category === 'design' && c.figmaUnmapped) {
+    return { answer: 'No', evidence: 'no Figma component mapped, so the design side is missing (unmapped: no)' };
+  }
+  if (metric.category === 'documentation' && c.docsPath === null) {
+    return { answer: 'No', evidence: 'no docs page mapped, so the documentation is missing (unmapped: no)' };
+  }
+  return null;
+}
+
 interface LoadedComponent {
   name: string;
   codePath: string | null;
@@ -126,6 +166,10 @@ interface LoadedComponent {
   probeAbsence: LiveAbsence | null;
   probeAbsenceDetail?: string;
   figmaNode: FigmaNode | null;
+  /** The config's `figma: false` / `docs: false`: no such side by nature. */
+  noFigma: boolean;
+  noDocs: boolean;
+  figmaUnmapped: boolean;
   /** The Code Connect side, or null when no norm asked for it. */
   codeConnect: CodeConnectFacts | null;
   /** Repo-level facts the code checks need, or null with no code to judge. */
@@ -284,6 +328,9 @@ export async function scanRepo(opts: ScanOptions): Promise<CurrentReport> {
       probeAbsence: live.absence,
       probeAbsenceDetail: live.detail,
       figmaNode: mapping.figma === null ? null : figmaNodes.get(mapping.figma) ?? null,
+      noFigma: mapping.noFigma,
+      noDocs: mapping.noDocs,
+      figmaUnmapped: mapping.figma === null,
       codeConnect: connect,
       project,
     });
@@ -615,6 +662,21 @@ function scoreComponent(
       continue;
     }
 
+    const declared = declaredSide(metric, c, config.unmapped);
+    if (declared !== null) {
+      results.push({
+        metricId: metric.id,
+        category: metric.category,
+        subcategory: metric.subcategory,
+        guideline: metric.guideline,
+        answer: declared.answer,
+        source: 'auto',
+        evidence: declared.evidence,
+      });
+      logger.trace(`${c.name}/${metric.id}: ${declared.answer} — ${declared.evidence}`);
+      continue;
+    }
+
     const outcome = runCheck(metric.check, metric.params, {
       codeFacts,
       designFacts,
@@ -668,7 +730,9 @@ function scoreComponent(
     name: c.name,
     presence: {
       code: c.codePath === null ? 'unmapped' : c.ast === null ? 'missing' : 'present',
-      figma: !ctx.figmaMapped
+      figma: c.noFigma
+        ? 'none'
+        : !ctx.figmaMapped
         ? 'unmapped'
         : ctx.figmaUnavailable
           ? // Only a failure if a design check was actually waiting on it.
@@ -678,7 +742,13 @@ function scoreComponent(
           : c.figmaNode === null
             ? 'missing'
             : 'present',
-      docs: c.docsPath === null ? 'unmapped' : c.docsHeadings === null ? 'missing' : 'present',
+      docs: c.noDocs
+        ? 'none'
+        : c.docsPath === null
+          ? 'unmapped'
+          : c.docsHeadings === null
+            ? 'missing'
+            : 'present',
     },
     scores,
     quadrant: quadrantFor(scores.code.score, scores.design.score, config.threshold),

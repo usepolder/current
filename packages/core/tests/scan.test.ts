@@ -115,6 +115,44 @@ describe('scanRepo — end to end against a fixture design system', () => {
     expect(wrapper.scores.documentation.score).toBeNull();
   });
 
+  // A side the config declares absent by nature is N/A with that reason;
+  // `unmapped: no` turns any other unmapped side into a missing one.
+  async function scanWith(edit: (yml: string) => string): Promise<CurrentReport> {
+    const config = parseConfig(edit(fs.readFileSync(path.join(FIXTURE, '.polder.yml'), 'utf8')));
+    const answers = parseAnswers(fs.readFileSync(path.join(FIXTURE, '.polder.answers.yml'), 'utf8'));
+    return scanRepo({ repoRoot: FIXTURE, config, answers, figma: fixtureFigma(), usage: null });
+  }
+  const wrapperBlock = '    Wrapper:\n      code: "src/Wrapper/Wrapper.tsx"\n      figma: "1:20"\n';
+
+  it('scores unmapped docs as No when the config says unmapped: no', async () => {
+    const report = await scanWith((y) => y.replace('current:\n', 'current:\n  unmapped: no\n'));
+    const wrapper = byName(report, 'Wrapper');
+    const docs = wrapper.metrics.filter((m) => m.category === 'documentation');
+    expect(docs.length).toBeGreaterThan(0);
+    expect(docs.every((m) => m.answer === 'No')).toBe(true);
+    expect(docs[0].evidence).toContain('unmapped: no');
+    expect(wrapper.scores.documentation.score).toBe(0);
+    // Only the docs axis is charged: the code axis is unchanged.
+    const plain = byName(await scanFixture(), 'Wrapper');
+    expect(wrapper.scores.code.score).toBe(plain.scores.code.score);
+  });
+
+  it('leaves a side declared false out, with the reason, even under unmapped: no', async () => {
+    const report = await scanWith((y) =>
+      y
+        .replace('current:\n', 'current:\n  unmapped: no\n')
+        .replace(wrapperBlock, '    Wrapper:\n      code: "src/Wrapper/Wrapper.tsx"\n      figma: false\n      docs: false\n'),
+    );
+    const wrapper = byName(report, 'Wrapper');
+    expect(wrapper.presence.figma).toBe('none');
+    expect(wrapper.presence.docs).toBe('none');
+    const design = wrapper.metrics.filter((m) => m.category === 'design');
+    expect(design.every((m) => m.answer === 'N/A' && (m.evidence ?? '').includes('figma: false'))).toBe(true);
+    expect(wrapper.metrics.find((m) => m.metricId === 'CO9')?.answer).toBe('N/A');
+    expect(wrapper.scores.design.score).toBeNull();
+    expect(wrapper.scores.documentation.score).toBeNull();
+  });
+
   it('answers CO12 from the fixture’s Code Connect mapping', async () => {
     const report = await scanFixture();
     const button = byName(report, 'Button').metrics.find((m) => m.metricId === 'CO12');

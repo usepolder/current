@@ -30,6 +30,7 @@ export type SidePresence =
   | 'present'
   | 'missing'
   | 'unmapped'
+  | 'none'
   | 'unavailable'
   | 'not-checked';
 
@@ -39,7 +40,8 @@ export interface ComponentResult {
   presence: {
     code: 'present' | 'missing' | 'unmapped';
     figma: SidePresence;
-    docs: 'present' | 'missing' | 'unmapped';
+    /** `none`: the config declares the component has no docs page by nature. */
+    docs: 'present' | 'missing' | 'unmapped' | 'none';
   };
   scores: Record<MetricCategory, AxisScore>;
   quadrant: Quadrant | null;

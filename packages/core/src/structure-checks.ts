@@ -90,15 +90,42 @@ function addPattern(pattern: t.ObjectPattern, shape: PropsShape): void {
 }
 
 /**
+ * Does this expression hold the consumer's props? A traced name, the same
+ * name under a type assertion (`props as X`, `props satisfies X`, `props!`),
+ * an object that spreads one (`{ ...props, type: 'button' }`), or a ternary
+ * whose both branches do. A ternary with one branch that drops the props is
+ * not credited: on that branch they are dropped.
+ */
+function holdsProps(expr: t.Node, shape: PropsShape): boolean {
+  switch (expr.type) {
+    case 'Identifier':
+      return shape.spreadable.has(expr.name);
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression':
+    case 'TSNonNullExpression':
+    case 'TSTypeAssertion':
+    case 'ParenthesizedExpression':
+      return holdsProps(expr.expression, shape);
+    case 'ObjectExpression':
+      return expr.properties.some((p) => p.type === 'SpreadElement' && holdsProps(p.argument, shape));
+    case 'ConditionalExpression':
+      return holdsProps(expr.consequent, shape) && holdsProps(expr.alternate, shape);
+    default:
+      return false;
+  }
+}
+
+/**
  * Props are often taken apart in two steps: the parameter keeps a rest, and
  * the body destructures more out of it before spreading what is left —
  * `({ size, ...props }) => { const { loading, ...filtered } = props; ... }`.
  * Reading only the parameter reports that as "never spread", which is wrong.
  *
  * Follows `const { ..., ...b } = a` and `const b = a` where `a` already holds
- * props, until nothing new is found. Anything else (a call, a computed
- * object) is not followed: a name the check cannot trace stays unknown, so
- * the check never credits a spread it cannot account for.
+ * props, until nothing new is found — see `holdsProps` for what `a` may be.
+ * Anything else (a call, a loop copying keys) is not followed: a name the
+ * check cannot trace stays unknown, so the check never credits a spread it
+ * cannot account for.
  */
 function followAliases(fn: t.Function, shape: PropsShape): void {
   const declarators: t.VariableDeclarator[] = [];
@@ -109,7 +136,7 @@ function followAliases(fn: t.Function, shape: PropsShape): void {
   while (grew) {
     grew = false;
     for (const d of declarators) {
-      if (d.init?.type !== 'Identifier' || !shape.spreadable.has(d.init.name)) continue;
+      if (d.init == null || !holdsProps(d.init, shape)) continue;
       if (d.id.type === 'ObjectPattern') {
         const before = shape.spreadable.size + shape.destructured.size;
         addPattern(d.id, shape);
@@ -144,9 +171,7 @@ function mentionsClassName(expr: t.Node, holders: Set<string>): boolean {
 function receivesProps(el: t.JSXOpeningElement, shape: PropsShape): boolean {
   return el.attributes.some(
     (a) =>
-      a.type === 'JSXSpreadAttribute' &&
-      a.argument.type === 'Identifier' &&
-      shape.spreadable.has(a.argument.name),
+      a.type === 'JSXSpreadAttribute' && holdsProps(a.argument, shape),
   );
 }
 

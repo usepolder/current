@@ -182,6 +182,44 @@ describe('code.extensible (CO16)', () => {
     expect(r.answer).toBe('No');
   });
 
+  it('follows props through a type assertion', () => {
+    for (const src of [
+      `export const Button = forwardRef(({ ...props }, ref) => {
+         const { extra, ...rest } = props as typeof props & { extra?: boolean };
+         return <button ref={ref} {...rest} />;
+       });`,
+      `export const Button = forwardRef(({ ...props }, ref) => (
+         <button ref={ref} {...(props as React.HTMLAttributes<HTMLButtonElement>)} />
+       ));`,
+    ]) {
+      expect(check(facts(src)).answer).toBe('Yes');
+    }
+  });
+
+  it('follows props copied into an object, and a ternary of two such copies', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef((props, ref) => {
+          const p = props.asChild ? { ...props } : { ...props, type: 'button' };
+          return <button ref={ref} {...p} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('Yes');
+  });
+
+  it('does not credit a ternary where one branch drops the props', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef((props, ref) => {
+          const p = props.asChild ? { ...props } : { type: 'button' };
+          return <button ref={ref} {...p} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('No');
+  });
+
   it('reads className from a name copied out of props', () => {
     const r = check(
       facts(`

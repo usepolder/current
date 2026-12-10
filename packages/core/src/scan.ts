@@ -2,7 +2,7 @@ import { reactMajorFor, type ProjectFacts } from './project';
 import * as fs from 'fs';
 import * as path from 'path';
 import { lookupAnswer, type AnswerBook } from './answers';
-import { collectCodePropNames, type CheckResult, type CodeConnectFacts, type CodeFacts } from './code-checks';
+import { collectCodePropNames, relatedScriptAsts, type CheckResult, type CodeConnectFacts, type CodeFacts } from './code-checks';
 import { ALL_CODE_CHECKS as CODE_CHECKS } from './structure-checks';
 import {
   CODE_CONNECT_CONFIG,
@@ -753,7 +753,7 @@ function runCheck(
       codeProps:
         args.component.ast === null
           ? null
-          : collectCodePropNames(args.component.ast, args.component.name),
+          : collectCodePropNames(args.component.ast, args.component.name, relatedScriptAsts(args.component.related)),
     });
   }
 

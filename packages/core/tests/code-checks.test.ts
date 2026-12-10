@@ -175,6 +175,48 @@ export const Button = ({ size, isDisabled }: ButtonProps) => <button />;
   });
 });
 
+describe('code.figma-prop-parity: props typed in a sibling file', () => {
+  const check = CODE_CHECKS['code.figma-prop-parity'];
+  // A common layout keeps the props type in its own file next to the
+  // component, e.g. ./interface.tsx, and imports it.
+  const entry = `
+import { forwardRef } from 'react';
+import type { ButtonProps } from './interface';
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(({ size, ...props }, ref) => <button ref={ref} />);
+`;
+  const sibling = (src: string) => ({
+    files: [
+      { filePath: 'src/Button/interface.tsx', source: src, kind: 'script' as const, ast: parseSource(src, 'src/Button/interface.tsx') },
+    ],
+    notFollowed: 0,
+    unparseable: [],
+  });
+  const iface = `
+export interface ButtonOwnProps { size?: 'sm' | 'md'; loading?: boolean; disabled?: boolean; }
+export interface ButtonProps extends ButtonOwnProps {}
+`;
+
+  it('reads the props type from a sibling file the component imports', () => {
+    const r = check(facts(entry, { figmaPropertyNames: ['Size#1:2', 'Loading#3:4', 'Disabled#5:6'], related: sibling(iface) }));
+    expect(r.answer).toBe('Yes');
+  });
+
+  it('still names what the sibling type does not declare', () => {
+    const r = check(facts(entry, { figmaPropertyNames: ['Size#1:2', 'Destructive#7:8'], related: sibling(iface) }));
+    expect(r.answer).toBe('No');
+    expect(r.evidence).toContain('Destructive');
+  });
+
+  it('prefers a type declared in the entry file over one of the same name in a sibling', () => {
+    const own = `
+interface ButtonProps { size?: string; }
+export const Button = ({ size }: ButtonProps) => <button />;
+`;
+    const r = check(facts(own, { figmaPropertyNames: ['Loading#3:4'], related: sibling(iface) }));
+    expect(r.answer).toBe('No');
+  });
+});
+
 describe('code.figma-prop-parity: what counts as a prop', () => {
   const check = CODE_CHECKS['code.figma-prop-parity'];
   const figma = ['Size#1:2', 'Loading#5:6'];

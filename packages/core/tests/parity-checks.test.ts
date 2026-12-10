@@ -62,6 +62,71 @@ describe('collectCodePropShapes', () => {
   });
 });
 
+// Values and defaults kept in const objects, often in a sibling file.
+describe('values and defaults from const objects', () => {
+  const iface = `
+    export const buttonValues = {
+      sizes: { sm: 'sm', md: 'md', lg: 'lg' } as const,
+      variants: { primary: 'primary', secondary: 'secondary' } as const,
+    };
+    export const buttonDefaults = { size: buttonValues.sizes.md, variant: buttonValues.variants.primary };
+    export interface ButtonProps {
+      size?: (typeof buttonValues.sizes)[keyof typeof buttonValues.sizes];
+      variant?: (typeof buttonValues.variants)[keyof typeof buttonValues.variants];
+    }
+  `;
+  const entry = `
+    import { buttonDefaults, type ButtonProps } from './interface';
+    export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
+      ({ size = buttonDefaults.size, variant = buttonDefaults.variant }, ref) => <button ref={ref} />,
+    );
+  `;
+  const shapes = () =>
+    collectCodePropShapes(parseSource(entry, 'src/Button/button.tsx'), 'Button', [
+      parseSource(iface, 'src/Button/interface.tsx'),
+    ]);
+
+  it('reads the values of (typeof x.y)[keyof typeof x.y]', () => {
+    expect(shapes().get('size')?.values).toEqual(['sm', 'md', 'lg']);
+    expect(shapes().get('variant')?.values).toEqual(['primary', 'secondary']);
+  });
+
+  it('follows a default through a defaults object to the literal', () => {
+    expect(shapes().get('size')?.defaultValue).toBe('md');
+    expect(shapes().get('variant')?.defaultValue).toBe('primary');
+  });
+
+  it('leaves the set open when an object value is not a literal', () => {
+    const open = collectCodePropShapes(
+      parseSource(
+        `
+        const v = { a: 'a', b: makeB() };
+        interface ButtonProps { kind?: (typeof v)[keyof typeof v]; }
+        export function Button({ kind }: ButtonProps) { return null; }
+        `,
+        'src/Button.tsx',
+      ),
+      'Button',
+    );
+    expect(open.get('kind')?.values).toBeNull();
+  });
+
+  it('does not read keyof one object against another', () => {
+    const mixed = collectCodePropShapes(
+      parseSource(
+        `
+        const a = { x: 'x' }; const b = { y: 'y' };
+        interface ButtonProps { kind?: (typeof a)[keyof typeof b]; }
+        export function Button({ kind }: ButtonProps) { return null; }
+        `,
+        'src/Button.tsx',
+      ),
+      'Button',
+    );
+    expect(mixed.get('kind')?.values).toBeNull();
+  });
+});
+
 describe('code.figma-variant-values (CO14)', () => {
   const src = `export function Button({ size }: { size: 'sm' | 'md' | 'lg' }) { return null; }`;
 

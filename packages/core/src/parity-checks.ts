@@ -42,12 +42,94 @@ export interface CodePropShape {
 type Decls = ReturnType<typeof collectTypeDeclarations>;
 
 /**
+ * Top-level `const x = { ... }` objects, by name, from the entry file and its
+ * related scripts. Many systems keep a component's allowed values and its
+ * defaults in objects like these rather than in type unions:
+ *
+ *   export const buttonValues = { sizes: { sm: 'sm', md: 'md' } as const };
+ *   size?: (typeof buttonValues.sizes)[keyof typeof buttonValues.sizes];
+ *   const buttonDefaults = { size: buttonValues.sizes.md };
+ */
+type Consts = Map<string, t.ObjectExpression>;
+
+function unwrapExpr(node: t.Node | null | undefined): t.Node | null | undefined {
+  let n = node;
+  while (
+    n !== null &&
+    n !== undefined &&
+    (n.type === 'TSAsExpression' || n.type === 'TSSatisfiesExpression' || n.type === 'ParenthesizedExpression')
+  ) {
+    n = n.expression;
+  }
+  return n;
+}
+
+function collectConstObjects(asts: readonly Ast[]): Consts {
+  const out: Consts = new Map();
+  for (const ast of asts) {
+    for (const stmt of ast.program.body) {
+      const decl = stmt.type === 'ExportNamedDeclaration' && stmt.declaration ? stmt.declaration : stmt;
+      if (decl.type !== 'VariableDeclaration' || decl.kind !== 'const') continue;
+      for (const d of decl.declarations) {
+        const init = unwrapExpr(d.init);
+        if (d.id.type === 'Identifier' && init?.type === 'ObjectExpression') out.set(d.id.name, init);
+      }
+    }
+  }
+  return out;
+}
+
+/** `a.b.c` as ['a', 'b', 'c'], from an expression or a `typeof` query; null for anything else. */
+function memberPath(node: t.Node | null | undefined): string[] | null {
+  const n = unwrapExpr(node);
+  if (n === null || n === undefined) return null;
+  if (n.type === 'Identifier') return [n.name];
+  if (n.type === 'MemberExpression' && !n.computed && n.property.type === 'Identifier') {
+    const head = memberPath(n.object);
+    return head === null ? null : [...head, n.property.name];
+  }
+  if (n.type === 'TSQualifiedName') {
+    const head = memberPath(n.left);
+    return head === null ? null : [...head, n.right.name];
+  }
+  return null;
+}
+
+/** Follow a path through const objects to the value at its end. */
+function resolvePath(pathParts: readonly string[], consts: Consts, depth = 0): t.Node | null {
+  if (depth > 8 || pathParts.length === 0) return null;
+  let node: t.Node | null | undefined = consts.get(pathParts[0]);
+  for (const key of pathParts.slice(1)) {
+    node = unwrapExpr(node);
+    if (node?.type !== 'ObjectExpression') return null;
+    const prop: t.ObjectProperty | undefined = node.properties.find(
+      (p): p is t.ObjectProperty =>
+        p.type === 'ObjectProperty' &&
+        ((p.key.type === 'Identifier' && p.key.name === key) || (p.key.type === 'StringLiteral' && p.key.value === key)),
+    );
+    if (prop === undefined) return null;
+    node = prop.value;
+  }
+  node = unwrapExpr(node);
+  if (node === null || node === undefined) return null;
+  // A value that points at another const object: `size: buttonValues.sizes.md`.
+  const further = memberPath(node);
+  if (further !== null && further.length > 1 && consts.has(further[0])) return resolvePath(further, consts, depth + 1);
+  return node;
+}
+
+/**
  * The closed set of literal values a type admits, or null when it admits
  * anything else. `undefined` and `null` are skipped, since an optional prop
  * is still closed; `string`, a template type or an unresolvable reference
  * makes the set open, and an open set has nothing to compare.
  */
-function literalValues(type: t.TSType | null | undefined, decls: Decls, seen: Set<string>): string[] | null {
+function literalValues(
+  type: t.TSType | null | undefined,
+  decls: Decls,
+  seen: Set<string>,
+  consts: Consts = new Map(),
+): string[] | null {
   if (type === null || type === undefined) return null;
   switch (type.type) {
     case 'TSLiteralType': {
@@ -60,21 +142,49 @@ function literalValues(type: t.TSType | null | undefined, decls: Decls, seen: Se
       const out: string[] = [];
       for (const member of type.types) {
         if (member.type === 'TSUndefinedKeyword' || member.type === 'TSNullKeyword') continue;
-        const values = literalValues(member, decls, seen);
+        const values = literalValues(member, decls, seen, consts);
         if (values === null) return null;
         out.push(...values);
       }
       return out.length === 0 ? null : out;
     }
     case 'TSParenthesizedType':
-      return literalValues(type.typeAnnotation, decls, seen);
+      return literalValues(type.typeAnnotation, decls, seen, consts);
+    case 'TSIndexedAccessType': {
+      // `(typeof x.sizes)[keyof typeof x.sizes]`: every value of a const object.
+      let objectType: t.TSType = type.objectType;
+      while (objectType.type === 'TSParenthesizedType') objectType = objectType.typeAnnotation;
+      const index = type.indexType;
+      if (
+        objectType.type !== 'TSTypeQuery' ||
+        index.type !== 'TSTypeOperator' ||
+        index.operator !== 'keyof' ||
+        index.typeAnnotation?.type !== 'TSTypeQuery'
+      ) {
+        return null;
+      }
+      const of = memberPath(objectType.exprName);
+      const keys = memberPath(index.typeAnnotation.exprName);
+      if (of === null || keys === null || of.join('.') !== keys.join('.')) return null;
+      const obj = resolvePath(of, consts);
+      if (obj?.type !== 'ObjectExpression') return null;
+      const out: string[] = [];
+      for (const p of obj.properties) {
+        if (p.type !== 'ObjectProperty') return null;
+        const v = unwrapExpr(p.value);
+        if (v?.type === 'StringLiteral') out.push(v.value);
+        else if (v?.type === 'NumericLiteral') out.push(String(v.value));
+        else return null;
+      }
+      return out.length === 0 ? null : out;
+    }
     case 'TSTypeReference': {
       if (type.typeName.type !== 'Identifier') return null;
       const name = type.typeName.name;
       if (seen.has(name)) return null;
       const decl = decls.get(name);
       if (decl === undefined || decl.type !== 'TSTypeAliasDeclaration') return null;
-      return literalValues(decl.typeAnnotation, decls, new Set([...seen, name]));
+      return literalValues(decl.typeAnnotation, decls, new Set([...seen, name]), consts);
     }
     default:
       return null;
@@ -152,8 +262,14 @@ function collectNamed(name: string, decls: Decls, out: Map<string, t.TSPropertyS
   }
 }
 
-function literalOf(node: t.Node | null | undefined): Literal | undefined {
+function literalOf(node: t.Node | null | undefined, consts: Consts = new Map()): Literal | undefined {
   if (node === null || node === undefined) return undefined;
+  if (node.type === 'MemberExpression') {
+    // `size = buttonDefaults.size`, where the const object holds the literal.
+    const p = memberPath(node);
+    const resolved = p === null ? null : resolvePath(p, consts);
+    return resolved === null || resolved.type === 'MemberExpression' ? undefined : literalOf(resolved);
+  }
   if (node.type === 'StringLiteral') return node.value;
   if (node.type === 'NumericLiteral') return node.value;
   if (node.type === 'BooleanLiteral') return node.value;
@@ -197,6 +313,7 @@ export function collectCodePropShapes(
   extra: readonly Ast[] = [],
 ): Map<string, CodePropShape> {
   const decls = collectTypeDeclarations(ast, extra);
+  const consts = collectConstObjects([...extra, ast]);
   const shapes = new Map<string, CodePropShape>();
   for (const c of chooseComponents(ast, componentName)) {
     const members = new Map<string, t.TSPropertySignature>();
@@ -213,7 +330,7 @@ export function collectCodePropShapes(
         for (const p of target.properties) {
           if (p.type !== 'ObjectProperty' || p.key.type !== 'Identifier') continue;
           if (p.value.type === 'AssignmentPattern') {
-            const value = literalOf(p.value.right);
+            const value = literalOf(p.value.right, consts);
             if (value !== undefined) defaults.set(p.key.name, value);
           }
         }
@@ -226,7 +343,7 @@ export function collectCodePropShapes(
       const type = sig.typeAnnotation?.typeAnnotation;
       shapes.set(name, {
         name,
-        values: literalValues(type, decls, new Set()),
+        values: literalValues(type, decls, new Set(), consts),
         boolean: isBooleanType(type),
         optional: sig.optional === true,
         defaultValue: defaults.get(name),

@@ -133,9 +133,11 @@ export interface DocsPropsFacts {
 /**
  * Tags that render a props table FROM THE COMPONENT'S TYPES at build time.
  * A table generated from the types cannot drift from them, which is the best
- * answer this norm has.
+ * answer this norm has. Storybook: ArgTypes, ArgsTable, Controls, Props.
+ * Fumadocs: AutoTypeTable, read from a type at build time. Not Fumadocs'
+ * TypeTable, whose rows are written by hand and can drift like any table.
  */
-const GENERATED_TABLE = /<(ArgTypes|ArgsTable|PropsTable|Controls|Props)\b/;
+const GENERATED_TABLE = /<(ArgTypes|ArgsTable|PropsTable|Controls|Props|AutoTypeTable)\b/;
 
 /** A heading that introduces the props table. */
 const PROPS_HEADING = /\b(props|properties|api)\b/i;

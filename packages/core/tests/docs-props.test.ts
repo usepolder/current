@@ -73,7 +73,7 @@ describe('docs.props (DO10)', () => {
     expect(r.answer).toBe('Yes');
   });
 
-  it.each(['<ArgTypes of={Button} />', '<ArgsTable of={Button} />', '<Controls />', '<Props of={Button} />'])(
+  it.each(['<ArgTypes of={Button} />', '<ArgsTable of={Button} />', '<Controls />', '<Props of={Button} />', '<AutoTypeTable path="components/button/interface.tsx" name="ButtonProps" />'])(
     'answers Yes for a table generated from the types: %s',
     (tag) => {
       const r = checkDocumentedProps(facts(`# Button\n\n## Props\n\n${tag}\n`));
@@ -81,6 +81,12 @@ describe('docs.props (DO10)', () => {
       expect(r.evidence).toContain('cannot drift');
     },
   );
+
+  // Fumadocs' TypeTable is hand-written rows, not read from the types.
+  it('does not count a hand-written Fumadocs TypeTable as generated', () => {
+    const r = checkDocumentedProps(facts('# Button\n\n## Props\n\n<TypeTable type={{ size: { type: "string" } }} />\n'));
+    expect(r.evidence).not.toContain('cannot drift');
+  });
 
   it('answers N/A with no props table, pointing at DO6', () => {
     const r = checkDocumentedProps(facts('# Button\n\n## Usage\n\nUse it.\n'));

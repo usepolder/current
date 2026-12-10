@@ -228,6 +228,42 @@ const UNREACHED_SCRIPT = `
  * to the viewport legitimately sits at its edge, and counting those produced
  * a "No" on every component that renders a tooltip.
  */
+/**
+ * Has the page drawn something a person could see? Load is not enough: a
+ * Storybook iframe fires load and only then renders the story, and until it
+ * does the body holds nothing but the renderer's hidden templates ("No
+ * Preview", the error display). Measuring then answers about an empty page.
+ *
+ * When the page has a known story root (Storybook's #storybook-root or #root,
+ * Ladle's #ladle-root), something visible must be inside it. Otherwise
+ * anything visible in the body counts.
+ */
+const RENDERED_SCRIPT = `
+(() => {
+  const root = document.querySelector('#storybook-root, #root, #ladle-root') || document.body;
+  for (const el of root.querySelectorAll('*')) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+    return true;
+  }
+  return false;
+})()
+`;
+
+/** How long a preview may take to draw after load before it is measured anyway. */
+const RENDER_WAIT_MS = 8000;
+const RENDER_POLL_MS = 100;
+
+async function waitForRender(page: PlaywrightPage): Promise<boolean> {
+  const deadline = Date.now() + RENDER_WAIT_MS;
+  for (;;) {
+    if ((await page.evaluate(RENDERED_SCRIPT)) === true) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((r) => setTimeout(r, RENDER_POLL_MS));
+  }
+}
+
 const OVERFLOW_SCRIPT = `
 (() => {
   const de = document.documentElement;
@@ -426,6 +462,9 @@ const EXPAND_SCRIPT = (ratio: number, mark: boolean): string => `
   let n;
   while ((n = walker.nextNode()) !== null) {
     if (n.parentElement && SKIP[n.parentElement.tagName]) continue;
+    // Hidden text is not what a reader sees grow: a renderer's hidden error
+    // template would otherwise be counted as the component's copy.
+    if (n.parentElement && n.parentElement.checkVisibility && !n.parentElement.checkVisibility()) continue;
     if (String(n.nodeValue).trim() === '') continue;
     nodes.push(n);
   }
@@ -1368,6 +1407,8 @@ export function createPlaywrightProber(opts: ProberOptions = {}): PageProber {
       try {
         logger.trace(`preview: ${url} at ${width}px`);
         await page.goto(url, { waitUntil: 'load', timeout });
+        const rendered = await waitForRender(page);
+        if (!rendered) logger.trace(`preview: ${url} drew nothing visible at ${width}px`);
         // Web fonts land after load and change every box they touch, so
         // measuring before they do reports overflow that is not there (and
         // misses overflow that is).
@@ -1376,7 +1417,7 @@ export function createPlaywrightProber(opts: ProberOptions = {}): PageProber {
           LiveProbe['viewports'][number],
           'width' | 'height'
         >;
-        viewports.push({ width, height: PROBE_VIEWPORT_HEIGHT, ...measured });
+        viewports.push({ width, height: PROBE_VIEWPORT_HEIGHT, ...measured, rendered });
 
         if (width === walkWidth) {
           const found = (await page.evaluate(

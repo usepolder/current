@@ -70,6 +70,12 @@ export interface ViewportProbe {
   clientWidth: number;
   /** A few elements whose right edge sits past the viewport, for evidence. */
   overflowing: string[];
+  /**
+   * The page drew something visible before it was measured. False when it
+   * was still empty after the wait — a story still loading, an error page
+   * hidden by the renderer. Absent on probes made before this field existed.
+   */
+  rendered?: boolean;
 }
 
 /**
@@ -459,11 +465,26 @@ export function checkKeyboardAccess(facts: LiveFacts): CheckResult {
   };
 }
 
+/**
+ * An empty page passes every layout check, so a preview that drew nothing
+ * at any width is N/A ("could not look"), never Yes.
+ */
+function drewNothing(probe: LiveProbe): CheckResult | null {
+  const known = probe.viewports.filter((v) => v.rendered !== undefined);
+  if (known.length === 0 || known.some((v) => v.rendered === true)) return null;
+  return {
+    answer: 'N/A',
+    evidence: 'the preview drew nothing visible at any width (still loading, or an error page), so there was nothing to measure',
+  };
+}
+
 /** CO6 — the component survives every breakpoint it is probed at. */
 export function checkBreakpoints(facts: LiveFacts, params?: Params): CheckResult {
   if (facts.probe === null) return noProbe(facts);
   const wanted = requestedWidths(params);
   const { viewports } = facts.probe;
+  const blank = drewNothing(facts.probe);
+  if (blank !== null) return blank;
 
   if (viewports.length === 0) {
     return { answer: 'N/A', evidence: 'preview was probed at no widths' };
@@ -842,6 +863,8 @@ function describeStops(stops: readonly ScreenReaderStop[]): string {
 export function checkTextExpansion(facts: LiveFacts): CheckResult {
   if (facts.probe === null) return noProbe(facts);
   const { expansion } = facts.probe;
+  const blank = drewNothing(facts.probe);
+  if (blank !== null) return blank;
 
   if (expansion === null) {
     return {

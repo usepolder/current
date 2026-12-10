@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { isDocsUrl } from './docs-source';
 import { ConfigValidationError, ParseError, PathTraversalError } from './errors';
-import { ALL_CODE_CHECKS as CODE_CHECKS } from './structure-checks';
+import { ALL_CODE_CHECKS as CODE_CHECKS, CLASS_NAME_KEY } from './structure-checks';
 import {
   DEFAULT_BREAKPOINT_WIDTHS,
   DRIVER_KEY,
@@ -174,7 +174,8 @@ type ParamSpec =
   | { kind: 'percent'; key: typeof MIN_BOUND_KEY; default: number }
   | { kind: 'widths'; key: typeof WIDTHS_KEY; default: readonly number[] }
   | { kind: 'states'; key: typeof STATES_KEY; default: readonly string[] }
-  | { kind: 'enum'; key: typeof DRIVER_KEY; allowed: readonly string[]; default: string };
+  | { kind: 'enum'; key: typeof DRIVER_KEY; allowed: readonly string[]; default: string }
+  | { kind: 'boolean'; key: typeof CLASS_NAME_KEY; default: boolean };
 
 /** Yes requires this share of relevant layers to bind a token. */
 const MIN_BOUND_SPEC: ParamSpec = {
@@ -229,6 +230,7 @@ const CHECK_PARAM: Record<string, ParamSpec> = {
   'code.breakpoints': WIDTHS_SPEC,
   'design.interaction-states': STATES_SPEC,
   'code.screenreader': DRIVER_SPEC,
+  'code.extensible': { kind: 'boolean', key: CLASS_NAME_KEY, default: true },
 };
 
 /** A check only sees its own source, so its id has to match the axis it scores. */
@@ -292,6 +294,25 @@ function parseCheck(
       throw new ConfigValidationError(`${where}: check "${check}" takes no params`);
     }
     return { check };
+  }
+
+  if (spec.kind === 'boolean') {
+    // Optional: the default is the norm as written.
+    if (entry.params === undefined) return { check };
+    const params = entry.params;
+    const value = isPlainObject(params) ? params[spec.key] : undefined;
+    if (
+      !isPlainObject(params) ||
+      Object.keys(params).some((k) => k !== spec.key) ||
+      typeof value !== 'boolean'
+    ) {
+      throw new ConfigValidationError(
+        `${where}: check "${check}" takes params: { ${spec.key}: true | false }. ` +
+          `Default ${spec.default}. false means the system does not accept a consumer's ` +
+          'className by design, so that part of the norm does not apply.',
+      );
+    }
+    return { check, params: { [spec.key]: value } };
   }
 
   if (spec.kind === 'percent') {

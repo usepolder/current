@@ -126,6 +126,135 @@ describe('code.extensible (CO16)', () => {
   });
 
   // Whether a child forwards further is the child's own CO16.
+  // A common shape: the parameter keeps a rest, and the body takes more out
+  // of it before spreading what is left. Reading only the parameter called
+  // this "never spread".
+  it('follows props destructured again in the body before the spread', () => {
+    const r = check(
+      facts(`
+        import { forwardRef } from 'react';
+        export const Button = forwardRef(({ size, ...props }, ref) => {
+          const { loading, children, ...filtered } = props;
+          return <button ref={ref} {...filtered}>{children}</button>;
+        });
+      `),
+    );
+    expect(r.answer).toBe('Yes');
+    expect(r.evidence).toContain('passes unknown props to <button>');
+  });
+
+  it('follows a plain copy of the props object', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef((props, ref) => {
+          const rest = props;
+          return <button ref={ref} {...rest} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('Yes');
+  });
+
+  it('still answers No when the body takes props apart and drops the rest', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef(({ ...props }, ref) => {
+          const { loading, ...filtered } = props;
+          return <button ref={ref} disabled={loading} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('No');
+    expect(r.evidence).toContain('is never spread onto an element');
+  });
+
+  // Only names traced back to props count: a spread of something computed
+  // is not credited, because the check cannot say what it holds.
+  it('does not credit a spread of a value it cannot trace to props', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef(({ ...props }, ref) => {
+          const extra = pick(props, ['id']);
+          return <button ref={ref} {...extra} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('No');
+  });
+
+  it('follows props through a type assertion', () => {
+    for (const src of [
+      `export const Button = forwardRef(({ ...props }, ref) => {
+         const { extra, ...rest } = props as typeof props & { extra?: boolean };
+         return <button ref={ref} {...rest} />;
+       });`,
+      `export const Button = forwardRef(({ ...props }, ref) => (
+         <button ref={ref} {...(props as React.HTMLAttributes<HTMLButtonElement>)} />
+       ));`,
+    ]) {
+      expect(check(facts(src)).answer).toBe('Yes');
+    }
+  });
+
+  it('follows props copied into an object, and a ternary of two such copies', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef((props, ref) => {
+          const p = props.asChild ? { ...props } : { ...props, type: 'button' };
+          return <button ref={ref} {...p} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('Yes');
+  });
+
+  it('does not credit a ternary where one branch drops the props', () => {
+    const r = check(
+      facts(`
+        export const Button = forwardRef((props, ref) => {
+          const p = props.asChild ? { ...props } : { type: 'button' };
+          return <button ref={ref} {...p} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('No');
+  });
+
+  it('reads className from a name copied out of props', () => {
+    const r = check(
+      facts(`
+        import clsx from 'clsx';
+        export const Button = forwardRef(({ ...props }, ref) => {
+          const { loading, ...filtered } = props;
+          return <button ref={ref} {...filtered} className={clsx('btn', filtered.className)} />;
+        });
+      `),
+    );
+    expect(r.answer).toBe('Yes');
+  });
+
+  it('skips the className part when the system takes no className by design', () => {
+    const src = `
+      export const Button = forwardRef(({ ...rest }, ref) => (
+        <button ref={ref} {...rest} className="btn" />
+      ));
+    `;
+    expect(check(facts(src)).answer).toBe('No');
+    const r = check(facts(src), { class_name: false });
+    expect(r.answer).toBe('Yes');
+    expect(r.evidence).toContain('class_name: false');
+  });
+
+  it('still asks for the ref and the spread when className is off', () => {
+    const r = check(
+      facts(`export function Button({ ...rest }) { return <button className="btn" />; }`),
+      { class_name: false },
+    );
+    expect(r.answer).toBe('No');
+    expect(r.evidence).toContain('never spread');
+    expect(r.evidence).toContain('does not forward a ref');
+  });
+
   it('counts a spread onto a child component as passing props on', () => {
     const r = check(
       facts(`export const Button = forwardRef((props, ref) => <Pressable ref={ref} {...props} />);`),

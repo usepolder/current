@@ -48,29 +48,109 @@ interface PropsShape {
   restName: string | null;
   /** Keys destructured by name: `a` above. */
   destructured: Set<string>;
+  /**
+   * Every name that holds the consumer's leftover props: the parameter's own
+   * object or rest name, and any name destructured or copied from one of those
+   * in the body (`const { a, ...filtered } = props`). Spreading any of them
+   * passes unknown props on, and `name.className` reads the consumer's class.
+   */
+  spreadable: Set<string>;
 }
 
 function propsShape(fn: t.Function): PropsShape {
-  const shape: PropsShape = { objectName: null, restName: null, destructured: new Set() };
+  const shape: PropsShape = {
+    objectName: null,
+    restName: null,
+    destructured: new Set(),
+    spreadable: new Set(),
+  };
   const first = fn.params[0];
   if (first === undefined) return shape;
   const target = first.type === 'AssignmentPattern' ? first.left : first;
   if (target.type === 'Identifier') {
     shape.objectName = target.name;
+    shape.spreadable.add(target.name);
   } else if (target.type === 'ObjectPattern') {
-    for (const prop of target.properties) {
-      if (prop.type === 'RestElement' && prop.argument.type === 'Identifier') {
-        shape.restName = prop.argument.name;
-      } else if (prop.type === 'ObjectProperty' && prop.key.type === 'Identifier') {
-        shape.destructured.add(prop.key.name);
-      }
-    }
+    addPattern(target, shape);
   }
+  followAliases(fn, shape);
   return shape;
 }
 
+/** Record the keys and the rest name of a pattern that destructures props. */
+function addPattern(pattern: t.ObjectPattern, shape: PropsShape): void {
+  for (const prop of pattern.properties) {
+    if (prop.type === 'RestElement' && prop.argument.type === 'Identifier') {
+      shape.restName ??= prop.argument.name;
+      shape.spreadable.add(prop.argument.name);
+    } else if (prop.type === 'ObjectProperty' && prop.key.type === 'Identifier') {
+      shape.destructured.add(prop.key.name);
+    }
+  }
+}
+
+/**
+ * Does this expression hold the consumer's props? A traced name, the same
+ * name under a type assertion (`props as X`, `props satisfies X`, `props!`),
+ * an object that spreads one (`{ ...props, type: 'button' }`), or a ternary
+ * whose both branches do. A ternary with one branch that drops the props is
+ * not credited: on that branch they are dropped.
+ */
+function holdsProps(expr: t.Node, shape: PropsShape): boolean {
+  switch (expr.type) {
+    case 'Identifier':
+      return shape.spreadable.has(expr.name);
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression':
+    case 'TSNonNullExpression':
+    case 'TSTypeAssertion':
+    case 'ParenthesizedExpression':
+      return holdsProps(expr.expression, shape);
+    case 'ObjectExpression':
+      return expr.properties.some((p) => p.type === 'SpreadElement' && holdsProps(p.argument, shape));
+    case 'ConditionalExpression':
+      return holdsProps(expr.consequent, shape) && holdsProps(expr.alternate, shape);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Props are often taken apart in two steps: the parameter keeps a rest, and
+ * the body destructures more out of it before spreading what is left —
+ * `({ size, ...props }) => { const { loading, ...filtered } = props; ... }`.
+ * Reading only the parameter reports that as "never spread", which is wrong.
+ *
+ * Follows `const { ..., ...b } = a` and `const b = a` where `a` already holds
+ * props, until nothing new is found — see `holdsProps` for what `a` may be.
+ * Anything else (a call, a loop copying keys) is not followed: a name the
+ * check cannot trace stays unknown, so the check never credits a spread it
+ * cannot account for.
+ */
+function followAliases(fn: t.Function, shape: PropsShape): void {
+  const declarators: t.VariableDeclarator[] = [];
+  walkAst(fn.body, (n) => {
+    if (n.type === 'VariableDeclarator') declarators.push(n);
+  });
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const d of declarators) {
+      if (d.init == null || !holdsProps(d.init, shape)) continue;
+      if (d.id.type === 'ObjectPattern') {
+        const before = shape.spreadable.size + shape.destructured.size;
+        addPattern(d.id, shape);
+        if (shape.spreadable.size + shape.destructured.size !== before) grew = true;
+      } else if (d.id.type === 'Identifier' && !shape.spreadable.has(d.id.name)) {
+        shape.spreadable.add(d.id.name);
+        grew = true;
+      }
+    }
+  }
+}
+
 /** Does this expression mention `className`, directly or as `props.className`? */
-function mentionsClassName(expr: t.Node, objectName: string | null): boolean {
+function mentionsClassName(expr: t.Node, holders: Set<string>): boolean {
   let found = false;
   walkAst(expr, (n) => {
     if (n.type === 'Identifier' && n.name === 'className') found = true;
@@ -79,7 +159,7 @@ function mentionsClassName(expr: t.Node, objectName: string | null): boolean {
       n.property.type === 'Identifier' &&
       n.property.name === 'className' &&
       n.object.type === 'Identifier' &&
-      n.object.name === objectName
+      holders.has(n.object.name)
     ) {
       found = true;
     }
@@ -91,9 +171,7 @@ function mentionsClassName(expr: t.Node, objectName: string | null): boolean {
 function receivesProps(el: t.JSXOpeningElement, shape: PropsShape): boolean {
   return el.attributes.some(
     (a) =>
-      a.type === 'JSXSpreadAttribute' &&
-      a.argument.type === 'Identifier' &&
-      (a.argument.name === shape.restName || a.argument.name === shape.objectName),
+      a.type === 'JSXSpreadAttribute' && holdsProps(a.argument, shape),
   );
 }
 
@@ -103,6 +181,15 @@ function attribute(el: t.JSXOpeningElement, name: string): t.JSXAttribute | null
   }
   return null;
 }
+
+/**
+ * CO16 param. `class_name: false` says the system does not accept a
+ * consumer's `className` at all, by design — its props type removes it, so a
+ * consumer styles through the component's own props instead. The className
+ * half of the norm then does not apply, rather than reporting a deliberate
+ * API decision as a defect. The ref and unknown-props halves still do.
+ */
+export const CLASS_NAME_KEY = 'class_name';
 
 /**
  * CO16 — the component can be extended without forking it.
@@ -132,7 +219,7 @@ function attribute(el: t.JSXOpeningElement, name: string): t.JSXAttribute | null
  * passing props on. Whether that child forwards them further is its own
  * CO16, and charging this one for it would score the same gap twice.
  */
-export function checkExtensible(facts: CodeFacts): CheckResult {
+export function checkExtensible(facts: CodeFacts, params?: Record<string, unknown>): CheckResult {
   const chosen = chooseComponents(facts.ast, facts.componentName);
   if (chosen.length === 0) {
     return { answer: 'N/A', evidence: 'no component function found in the entry file' };
@@ -191,18 +278,22 @@ export function checkExtensible(facts: CodeFacts): CheckResult {
     failures.push(`does not forward a ref${why}`);
   }
 
-  // 3. className is merged, not dropped or replaced.
+  // 3. className is merged, not dropped or replaced — unless the system has
+  // said it takes no className at all.
+  const acceptsClassName = params?.[CLASS_NAME_KEY] !== false;
   const clobbered = targets.filter((el) => {
     const cls = attribute(el, 'className');
-    return cls !== null && (cls.value == null || !mentionsClassName(cls.value, shape.objectName));
+    return cls !== null && (cls.value == null || !mentionsClassName(cls.value, shape.spreadable));
   });
   const destructuredButUnused =
     shape.destructured.has('className') &&
     !rendered.some((el) => {
       const cls = attribute(el, 'className');
-      return cls !== null && cls.value != null && mentionsClassName(cls.value, shape.objectName);
+      return cls !== null && cls.value != null && mentionsClassName(cls.value, shape.spreadable);
     });
-  if (clobbered.length > 0) {
+  if (!acceptsClassName) {
+    passes.push('takes no className by the system’s design (CO16 class_name: false)');
+  } else if (clobbered.length > 0) {
     failures.push(
       `does not merge a consumer's className on <${elementName(clobbered[0])}>: ` +
         'its own className and the spread overwrite one another',

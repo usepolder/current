@@ -363,6 +363,23 @@ describe('customising the norms', () => {
     rejects('override:\n  DE7: { params: { min_bound: 90 } }', /takes no params/);
   });
 
+  // Some systems remove className from their props on purpose. CO16 can be
+  // told so, instead of scoring that decision as a defect.
+  it('accepts class_name on CO16 and leaves it out by default', () => {
+    const co16 = (body: string) => metrics(indent(body)).find((m) => m.id === 'CO16');
+    expect(co16('override:\n  CO16: { params: { class_name: false } }')?.params).toEqual({ class_name: false });
+    expect(co16('override:\n  CO16: { guideline: g }')?.params).toBeUndefined();
+  });
+
+  it('refuses a class_name that is not a boolean, or on another check', () => {
+    const bad = (v: string) => rejects(`override:\n  CO16: { params: { class_name: ${v} } }`, /class_name/);
+    bad('"false"');
+    bad('0');
+    bad('no-thanks');
+    rejects('override:\n  CO16: { params: { class_name: false, text: [x] } }', /class_name/);
+    rejects('override:\n  CO8: { params: { class_name: false } }', /takes no params/);
+  });
+
   // The accessibility checks left the default rubric in #39 but stay
   // registered, so a team that wants them adds a custom norm. `driver` picks
   // which screen reader answers one; the default runs anywhere.

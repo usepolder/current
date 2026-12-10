@@ -428,6 +428,7 @@ The checks a norm can name:
 | `code.forbids` | the component's source contains none of these | `text: [...]` |
 | `code.aria-attributes`, `code.text-alternatives`, `code.token-usage`, `code.semantic-name`, `code.figma-prop-parity`, `code.figma-connect` | as in [the metrics](#the-metrics) | none |
 | `design.color-tokens`, `design.type-tokens`, `design.spacing-tokens`, `design.radius-tokens` | as in [the metrics](#the-metrics) | `min_bound: 100` (optional) |
+| `code.extensible` | ref forwarded, unknown props passed on, a consumer's `className` merged | `class_name: false` (optional): the system takes no `className` by design, so that part does not apply |
 | `code.keyboard`, `code.states` | as in [a rendered preview](#4-point-at-a-rendered-preview-optional) — `code.states` never answers `Yes` | none |
 | `code.screenreader` | a real screen reader walked the page and the virtual one found no defect; `virtual` alone never answers `Yes` | `driver: "virtual" \| "real"` (optional) |
 | `code.breakpoints` | nothing overflows the viewport at any of these widths | `widths: [320, 375, 768, 1024, 1280, 1920]` (optional) |

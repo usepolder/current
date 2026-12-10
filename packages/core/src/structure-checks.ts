@@ -158,6 +158,15 @@ function attribute(el: t.JSXOpeningElement, name: string): t.JSXAttribute | null
 }
 
 /**
+ * CO16 param. `class_name: false` says the system does not accept a
+ * consumer's `className` at all, by design — its props type removes it, so a
+ * consumer styles through the component's own props instead. The className
+ * half of the norm then does not apply, rather than reporting a deliberate
+ * API decision as a defect. The ref and unknown-props halves still do.
+ */
+export const CLASS_NAME_KEY = 'class_name';
+
+/**
  * CO16 — the component can be extended without forking it.
  *
  * Three things, each of which a product team otherwise rebuilds:
@@ -185,7 +194,7 @@ function attribute(el: t.JSXOpeningElement, name: string): t.JSXAttribute | null
  * passing props on. Whether that child forwards them further is its own
  * CO16, and charging this one for it would score the same gap twice.
  */
-export function checkExtensible(facts: CodeFacts): CheckResult {
+export function checkExtensible(facts: CodeFacts, params?: Record<string, unknown>): CheckResult {
   const chosen = chooseComponents(facts.ast, facts.componentName);
   if (chosen.length === 0) {
     return { answer: 'N/A', evidence: 'no component function found in the entry file' };
@@ -244,7 +253,9 @@ export function checkExtensible(facts: CodeFacts): CheckResult {
     failures.push(`does not forward a ref${why}`);
   }
 
-  // 3. className is merged, not dropped or replaced.
+  // 3. className is merged, not dropped or replaced — unless the system has
+  // said it takes no className at all.
+  const acceptsClassName = params?.[CLASS_NAME_KEY] !== false;
   const clobbered = targets.filter((el) => {
     const cls = attribute(el, 'className');
     return cls !== null && (cls.value == null || !mentionsClassName(cls.value, shape.spreadable));
@@ -255,7 +266,9 @@ export function checkExtensible(facts: CodeFacts): CheckResult {
       const cls = attribute(el, 'className');
       return cls !== null && cls.value != null && mentionsClassName(cls.value, shape.spreadable);
     });
-  if (clobbered.length > 0) {
+  if (!acceptsClassName) {
+    passes.push('takes no className by the system’s design (CO16 class_name: false)');
+  } else if (clobbered.length > 0) {
     failures.push(
       `does not merge a consumer's className on <${elementName(clobbered[0])}>: ` +
         'its own className and the spread overwrite one another',

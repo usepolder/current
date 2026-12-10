@@ -195,6 +195,28 @@ describe('code.extensible (CO16)', () => {
     expect(r.answer).toBe('Yes');
   });
 
+  it('skips the className part when the system takes no className by design', () => {
+    const src = `
+      export const Button = forwardRef(({ ...rest }, ref) => (
+        <button ref={ref} {...rest} className="btn" />
+      ));
+    `;
+    expect(check(facts(src)).answer).toBe('No');
+    const r = check(facts(src), { class_name: false });
+    expect(r.answer).toBe('Yes');
+    expect(r.evidence).toContain('class_name: false');
+  });
+
+  it('still asks for the ref and the spread when className is off', () => {
+    const r = check(
+      facts(`export function Button({ ...rest }) { return <button className="btn" />; }`),
+      { class_name: false },
+    );
+    expect(r.answer).toBe('No');
+    expect(r.evidence).toContain('never spread');
+    expect(r.evidence).toContain('does not forward a ref');
+  });
+
   it('counts a spread onto a child component as passing props on', () => {
     const r = check(
       facts(`export const Button = forwardRef((props, ref) => <Pressable ref={ref} {...props} />);`),
